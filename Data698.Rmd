@@ -1,0 +1,213 @@
+---
+title: "Analysis of Cardiovascular Disease Risk Factors"
+author: "Andreina Arias"
+date: "2026-04-01"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#Load Libraries
+library(tidyverse)
+library(caret)
+library(corrplot)
+library(rpart)
+library(rpart.plot)
+library(randomForest)
+library(pROC)
+```
+
+Loaded data from https://www.kaggle.com/datasets/redwankarimsony/heart-disease-data
+
+```{r}
+df<-read.csv("https://raw.githubusercontent.com/Andreina-A/Data698/refs/heads/main/heart_disease_uci.csv")
+```
+
+```{r}
+#view structure
+str(df)
+```
+
+Columns:
+id (Unique id for each patient)
+age (Age of the patient in years)
+origin (place of study)
+sex (Male/Female)
+cp chest pain type ([typical angina, atypical angina, non-anginal, asymptomatic])
+trestbps resting blood pressure (resting blood pressure (in mm Hg on admission to the hospital))
+chol (serum cholesterol in mg/dl)
+fbs (if fasting blood sugar > 120 mg/dl)
+restecg (resting electrocardiographic results)
+-- Values: [normal, stt abnormality, lv hypertrophy]
+thalach: maximum heart rate achieved
+exang: exercise-induced angina (True/ False)
+oldpeak: ST depression induced by exercise relative to rest
+slope: the slope of the peak exercise ST segment
+ca: number of major vessels (0-3) colored by fluoroscopy
+thal: [normal; fixed defect; reversible defect]
+num: the predicted attribute 0: No heart disease (absence of disease).The exact meaning of values 1 through 4 can depend on the specific dataset, but they generally indicate the extent or severity of the disease 1: Mild heart disease, 2: Moderate heart disease, 3: Severe heart disease, and 4: Very severe heart disease.
+
+License:
+Data files © Original Authors
+
+
+Citation Request:
+The authors of the databases have requested that any publications resulting from the use of the data include the names of the principal investigator responsible for the data collection at each institution. They would be:
+
+Hungarian Institute of Cardiology. Budapest: Andras Janosi, M.D.
+University Hospital, Zurich, Switzerland: William Steinbrunn, M.D.
+University Hospital, Basel, Switzerland: Matthias Pfisterer, M.D.
+V.A. Medical Center, Long Beach and Cleveland Clinic Foundation:Robert Detrano, M.D., Ph.D.
+
+```{r}
+#check for missing values
+colSums(is.na(df))
+```
+
+Seven columns have missing data, I used a simple imputation where the the median will be used of the numeric values and mode will be used for the categorical values.
+```{r}
+for(col in names(df)){
+  if(is.numeric(df[[col]])){
+    df[[col]][is.na(df[[col]])]<-median(df[[col]], na.rm=TRUE)
+  }else{
+    mode_val<-names(sort(table(df[[col]]),decreasing=TRUE))[1]
+    df[[col]][is.na(df[[col]])]<-mode_val
+  }
+}
+```
+
+```{r}
+#check for missing values again
+colSums(is.na(df))
+```
+
+I converted the target variable "num" into a binary variable, instead of using all heart stages I will set no heart disease at 0 and all other stages into just 1 where it indicatess heart disease.
+
+```{r}
+#coverted target column into binary 
+df$num <- ifelse(df$num == 0, 0, 1)
+df$num <- as.factor(df$num)
+
+#converted categorical columns to factors
+df$sex <- as.factor(df$sex)
+df$cp <- as.factor(df$cp)
+df$fbs <- as.factor(df$fbs)
+df$restecg <- as.factor(df$restecg)
+df$exang <- as.factor(df$exang)
+df$slope <- as.factor(df$slope)
+```
+
+
+```{r}
+#Train/Test split
+set.seed(21)
+trainIndex<- createDataPartition(df$num, p = 0.8, list = FALSE)
+
+train_df <- df[trainIndex, ]
+test_df  <- df[-trainIndex, ]
+
+```
+
+
+Correlation Analysis
+```{r}
+numeric_data<-df|>
+  select(where(is.numeric))
+cor_matrix<-cor(numeric_data)
+
+corrplot(cor_matrix, method="color", type="upper", tl.cex=0.8)
+```
+
+
+## Logistic Regression Model
+
+```{r}
+log_model<-glm(num~., data=train_df,family = "binomial")
+
+log_probs<-predict(log_model, test_df,type="response")
+log_pred<-ifelse(log_probs>0.5,1,0)|>
+  as.factor()
+```
+
+
+## Decision Tree Model
+
+```{r}
+DT_model<-rpart(num~., data=train_df,method = "class")
+rpart.plot(DT_model)
+DT_pred<- predict(DT_model, test_df, type="class")
+DT_probs<-predict(DT_model, test_df, type = "prob")[,2]
+```
+
+
+## Random Forest model
+```{r}
+rf_model<-randomForest(num~., data=train_df,ntree =100)
+
+rf_pred<- predict(rf_model, test_df)
+rf_probs<-predict(rf_model, test_df, type="prob")[,2]
+```
+
+
+
+## Evaluation
+```{r}
+#Evaulation Function
+evaluate_model <- function(true, pred, probs) {
+  cm <- confusionMatrix(pred, true, positive = "1")
+  
+  accuracy  <- unname(cm$overall["Accuracy"])
+  precision <- unname(cm$byClass["Precision"])
+  recall    <- unname(cm$byClass["Recall"])
+  f1        <- unname(cm$byClass["F1"])
+  
+  true_numeric <- as.numeric(true) - 1
+  
+  roc_obj <- roc(true_numeric, probs)
+  roc_auc <- as.numeric(auc(roc_obj))
+  
+  return(c(
+    Accuracy = accuracy,
+    Precision = precision,
+    Recall = recall,
+    F1_Score = f1,
+    ROC_AUC = roc_auc
+  ))
+}
+```
+
+
+
+```{r}
+#Evaluation models
+log_results<-evaluate_model(test_df$num, log_pred,log_probs)
+DT_results<-evaluate_model(test_df$num, DT_pred,DT_probs)
+rf_results<-evaluate_model(test_df$num, rf_pred,rf_probs)
+```
+
+```{r}
+#Result
+results<-rbind(
+  Logistic_Regression = log_results,
+  Decision_Tree       = DT_results,
+  Random_Forest       = rf_results
+)
+print(results)
+```
+
+
+```{r}
+plot(roc(test_df$num, DT_probs), col="blue")
+plot(roc(test_df$num, rf_probs), col="red", add=TRUE)
+plot(roc(test_df$num, log_probs), col= "green", add= TRUE)
+legend("bottomright", legend=c("Decision Tree", "Random Forest", "Logistic Regression"),
+       col=c("blue","red", "green"), lwd=2)
+```
+
+
+
+
+
